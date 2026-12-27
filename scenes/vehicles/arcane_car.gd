@@ -52,6 +52,11 @@ var max_speed_kmh: float = 0.0
 var current_gear: String = "1"
 var drift_score: float = 0.0
 var active_drift_gain: float = 0.0
+var ai_enabled: bool = false
+var ai_throttle: float = 0.0
+var ai_steer: float = 0.0
+var ai_brake: float = 0.0
+var ai_boost: bool = false
 var wheels_grounded_count: int = 0
 var _boost_pad_timer: float = 0.0
 
@@ -98,8 +103,6 @@ func _ready() -> void:
 	mat_phys.friction = 0.06
 	mat_phys.bounce = 0.08
 	physics_material_override = mat_phys
-	contact_monitor = true
-	max_contacts_reported = 6
 
 	_apply_tuning_from_settings()
 	_build_visuals()
@@ -150,8 +153,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		state.angular_velocity = Vector3.ZERO
 		return
 
-	# Push car cleanly off Layer 2 guard walls so sharp BoxShape3D corners never rail-lock at speed
-	var car_right: Vector3 = state.transform.basis.x
+	# Push car cleanly off Layer 2 guard walls without turning sideways or spinning around
 	for i in state.get_contact_count():
 		var col_obj: Object = state.get_contact_collider_object(i)
 		if not (col_obj is CollisionObject3D) or ((col_obj as CollisionObject3D).collision_layer & 2) == 0:
@@ -164,25 +166,20 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			continue
 		push_dir = push_dir.normalized()
 
-		# Subtract body origin because get_contact_local_position() is in global space
-		var rel: Vector3 = state.get_contact_local_position(i) - state.transform.origin
-		if push_dir.dot(Vector3(-rel.x, 0.0, -rel.z)) < 0.0:
+		var to_center: Vector3 = state.transform.origin - state.get_contact_local_position(i)
+		to_center.y = 0.0
+		if to_center.length_squared() > 0.001 and push_dir.dot(to_center.normalized()) < 0.0:
 			push_dir = -push_dir
 
 		var v_into: float = state.linear_velocity.dot(push_dir)
 		if v_into < 0.0:
 			state.linear_velocity -= push_dir * v_into
-			var kick: float = clampf(-v_into * 0.25, 1.0, 5.5) if v_into < -1.0 else 0.35
-			state.linear_velocity += push_dir * kick
+			var slide_push: float = clampf(-v_into * 0.12, 0.25, 1.8)
+			state.linear_velocity += push_dir * slide_push
 
-		# Gentle yaw peel away from the barrier (left wall -> negative Y yaw = turn right)
-		var side: float = push_dir.dot(car_right)
-		if absf(side) > 0.15:
-			var target_yaw: float = -signf(side) * 0.45
-			if (side > 0.0 and state.angular_velocity.y > target_yaw) or (side < 0.0 and state.angular_velocity.y < target_yaw):
-				state.angular_velocity.y = lerpf(state.angular_velocity.y, target_yaw, 0.35)
+		# Dampen yaw spin on wall graze instead of whipping the car sideways
+		state.angular_velocity.y = clampf(state.angular_velocity.y * 0.65, -0.85, 0.85)
 		break
-
 
 func _physics_process(delta: float) -> void:
 	_time_acc += delta
@@ -329,7 +326,7 @@ func _physics_process(delta: float) -> void:
 
 		# Speed-sensitive steering yaw torque
 		var speed_factor: float = clampf(absf(fwd_speed) / 9.5, 0.0, 1.0)
-		var high_speed_taper: float = lerpf(1.0, 0.82, clampf((absf(fwd_speed) - 24.0) / 38.0, 0.0, 1.0))
+		var high_speed_taper: float = lerpf(1.0, 0.68, clampf((absf(fwd_speed) - 24.0) / 38.0, 0.0, 1.0))
 		var drift_yaw_boost: float = 1.48 if (handbrake or is_drifting) else 1.0
 		var reverse_sign: float = -1.0 if fwd_speed < -0.8 else 1.0
 		var steer_torque_y: float = -steer_in * _tune_steer * speed_factor * high_speed_taper * drift_yaw_boost * reverse_sign

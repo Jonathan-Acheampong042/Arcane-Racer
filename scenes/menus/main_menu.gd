@@ -241,10 +241,10 @@ func _apply_car(c: Dictionary) -> void:
 			bar.value = float(c[stat_key])
 
 
-func _label(txt: String, size: int = 14, color: Color = ArcaneTheme.TEXT_BRIGHT) -> Label:
+func _label(txt: String, font_sz: int = 14, color: Color = ArcaneTheme.TEXT_BRIGHT) -> Label:
 	var l := Label.new()
 	l.text = txt
-	l.add_theme_font_size_override("font_size", size)
+	l.add_theme_font_size_override("font_size", font_sz)
 	l.add_theme_color_override("font_color", color)
 	return l
 

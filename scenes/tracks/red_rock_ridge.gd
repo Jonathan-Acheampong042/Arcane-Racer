@@ -5,13 +5,13 @@ extends Node3D
 ## baked-texture canyon terrain & MultiMesh spires, sequential 3D checkpoint gates,
 ## boost pads, chase/wide/hood camera rig, countdown, lap timing, and finish screen.
 
-const CANYON_SHADER_PATH: String = "res://shaders/terrain/canyon_sand.gdshader"
-const ROAD_SHADER_PATH: String = "res://shaders/terrain/canyon_road.gdshader"
-const BANNER_SHADER_PATH: String = "res://shaders/vfx/banner_sss.gdshader"
-const CAR_SCENE_PATH: String = "res://scenes/vehicles/arcane_car.tscn"
+const CANYON_SHADER := preload("res://shaders/terrain/canyon_sand.gdshader")
+const ROAD_SHADER := preload("res://shaders/terrain/canyon_road.gdshader")
+const BANNER_SHADER := preload("res://shaders/vfx/banner_sss.gdshader")
+const CAR_SCENE := preload("res://scenes/vehicles/arcane_car.tscn")
 
 const ROAD_HALF_WIDTH: float = 9.5
-const WALL_HEIGHT: float = 2.6
+const WALL_HEIGHT: float = 1.65
 const TRACK_SEGMENTS: int = 240
 const TOTAL_LAPS: int = 3
 const CHECKPOINT_COUNT: int = 12
@@ -44,10 +44,6 @@ var _env: Environment
 var _sun: DirectionalLight3D
 var _detail_tex: ImageTexture
 var _normal_tex: ImageTexture
-var _canyon_shader: Shader
-var _road_shader: Shader
-var _banner_shader: Shader
-var _car_scene: PackedScene
 var _banner_mats: Array[ShaderMaterial] = []
 var _dust_particles: GPUParticles3D
 
@@ -88,17 +84,13 @@ func _ready() -> void:
 	add_child(_sfx_player)
 
 	_ensure_textures()
-	_canyon_shader = _load_shader(CANYON_SHADER_PATH)
-	_road_shader = _load_shader(ROAD_SHADER_PATH)
-	_banner_shader = _load_shader(BANNER_SHADER_PATH)
-	_car_scene = _load_car_scene(CAR_SCENE_PATH)
-
 	_build_environment()
 	if _env != null and _sun != null:
 		var _we_step4 := WorldEnvironment.new()
 		_we_step4.environment = _env
 		Step4GraphicsRig.apply_environment_rig(_we_step4, _sun, GameSettings.volumetric_fog_enabled)
 		_env = _we_step4.environment
+	Step4GraphicsRig.build_sunspire_oasis_pool(self)
 	_build_spline()
 	_build_road_and_walls()
 	_build_canyon_terrain()
@@ -119,42 +111,8 @@ func _ready() -> void:
 	_start_race_state()
 
 
-func _load_shader(path: String) -> Shader:
-	if ResourceLoader.exists(path, "Shader"):
-		var res: Resource = ResourceLoader.load(path, "Shader")
-		if res is Shader:
-			return res as Shader
-	if FileAccess.file_exists(path):
-		var src: String = FileAccess.get_file_as_string(path)
-		if src.begins_with("\ufeff"):
-			src = src.substr(1)
-		if not src.is_empty():
-			var shader := Shader.new()
-			shader.code = src
-			return shader
-	push_error("Could not load shader: %s" % path)
-	return null
-
-
-func _load_car_scene(path: String) -> PackedScene:
-	if ResourceLoader.exists(path, "PackedScene"):
-		var res: Resource = ResourceLoader.load(path, "PackedScene")
-		if res is PackedScene:
-			return res as PackedScene
-		push_error("Expected PackedScene for %s, got %s" % [path, res.get_class() if res != null else "null"])
-		return null
-	if FileAccess.file_exists(path):
-		var raw_res: Resource = ResourceLoader.load(path)
-		var cls: String = raw_res.get_class() if raw_res != null else "null"
-		var head: String = FileAccess.get_file_as_string(path).left(40)
-		push_error("Godot did not recognize %s as PackedScene (loaded as: %s). Header: %s" % [path, cls, head])
-	else:
-		push_error("Car scene file not found: %s" % path)
-	return null
-
-
 func _process(delta: float) -> void:
-	if _paused or _car == null:
+	if _paused:
 		return
 	var real_dt: float = delta / maxf(Engine.time_scale, 0.05)
 
@@ -197,7 +155,7 @@ func _input(event: InputEvent) -> void:
 			_cam_mode = (_cam_mode + 1) % CAM_NAMES.size()
 			UISound.play_tab()
 			get_viewport().set_input_as_handled()
-	elif event.is_action_pressed("spell_cycle", false) or (event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo and ((event as InputEventKey).keycode == KEY_R or (event as InputEventKey).keycode == KEY_BACKSPACE)):
+	elif (event.is_action_pressed("spell_cycle", false) or (event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo and ((event as InputEventKey).keycode == KEY_R or (event as InputEventKey).keycode == KEY_BACKSPACE))):
 		if _state == State.RACING and (now_ms - _last_reset_ms) > 350:
 			_last_reset_ms = now_ms
 			_respawn_at_checkpoint(_last_passed_cp_idx)
@@ -211,8 +169,6 @@ func _toggle_pause() -> void:
 
 
 func _start_race_state() -> void:
-	if _car == null:
-		return
 	_state = State.COUNTDOWN
 	_countdown_timer = 3.2
 	_last_countdown_int = 4
@@ -221,7 +177,7 @@ func _start_race_state() -> void:
 	_sector_start_time = 0.0
 	_best_lap_time = 0.0
 	_current_lap = 1
-	_next_cp_idx = 1 # CP 0 is start/finish line; first gate ahead is CP 1
+	_next_cp_idx = 1
 	_last_passed_cp_idx = 0
 	_wrong_way_timer = 0.0
 	_off_track_timer = 0.0
@@ -244,8 +200,6 @@ func _restart_race() -> void:
 
 
 func _respawn_at_checkpoint(cp_idx: int) -> void:
-	if _car == null or _cp_frames.is_empty():
-		return
 	var safe_i: int = posmod(cp_idx, _cp_frames.size())
 	var xf: Transform3D = _cp_frames[safe_i]
 	xf.origin += xf.basis.y * 0.92
@@ -254,14 +208,9 @@ func _respawn_at_checkpoint(cp_idx: int) -> void:
 	_off_track_timer = 0.0
 	_cam_current_pos = xf.origin + xf.basis.z * 7.8 + Vector3.UP * 3.2
 	_cam_current_look = xf.origin - xf.basis.z * 8.0 + Vector3.UP * 1.1
-	if _cam != null:
-		_cam.global_position = _cam_current_pos
-		_cam.look_at(_cam_current_look, Vector3.UP)
 
 
 func _check_checkpoints() -> void:
-	if _car == null or _cp_frames.is_empty():
-		return
 	var cp_xf: Transform3D = _cp_frames[_next_cp_idx]
 	var local_pos: Vector3 = cp_xf.affine_inverse() * _car.global_position
 	# Wide 3D box check honors hills, banking, and airborne jumps cleanly!
@@ -301,8 +250,6 @@ func _check_checkpoints() -> void:
 
 
 func _check_boost_pads() -> void:
-	if _car == null:
-		return
 	var pos: Vector3 = _car.global_position
 	for pad in _boost_pads:
 		var pad_pos: Vector3 = pad["pos"] as Vector3
@@ -312,8 +259,6 @@ func _check_boost_pads() -> void:
 
 
 func _check_wrong_way_and_bounds(delta: float) -> void:
-	if _car == null:
-		return
 	var nearest_offset: float = _curve.get_closest_offset(_car.global_position)
 	var road_pt: Vector3 = _curve.sample_baked(nearest_offset)
 	var next_pt: Vector3 = _curve.sample_baked(fposmod(nearest_offset + 4.0, _track_len))
@@ -397,8 +342,12 @@ func _push_hud() -> void:
 func _wire_hud() -> void:
 	_hud.resume_requested.connect(_toggle_pause)
 	_hud.restart_requested.connect(_restart_race)
-	_hud.respawn_requested.connect(_on_respawn_requested)
-	_hud.menu_requested.connect(_on_menu_requested)
+	_hud.respawn_requested.connect(func():
+		_toggle_pause()
+		_respawn_at_checkpoint(_last_passed_cp_idx))
+	_hud.menu_requested.connect(func():
+		get_tree().paused = false
+		get_tree().change_scene_to_file("res://scenes/menus/main_menu.tscn"))
 
 	var map_pts: Array[Vector3] = []
 	for i in range(0, _sample_pos.size(), 2):
@@ -407,16 +356,6 @@ func _wire_hud() -> void:
 	for pad in _boost_pads:
 		bp_pts.append(pad["pos"] as Vector3)
 	_hud.setup_minimap(map_pts, bp_pts)
-
-
-func _on_respawn_requested() -> void:
-	_toggle_pause()
-	_respawn_at_checkpoint(_last_passed_cp_idx)
-
-
-func _on_menu_requested() -> void:
-	get_tree().paused = false
-	get_tree().change_scene_to_file("res://scenes/menus/main_menu.tscn")
 
 
 func _build_spline() -> void:
@@ -449,32 +388,20 @@ func _build_spline() -> void:
 		raw_pos.append(p)
 		raw_fwd.append((p_ahead - p).normalized())
 
-	var raw_bank: Array[float] = []
 	for i in TRACK_SEGMENTS:
-		var f_prev: Vector3 = raw_fwd[(i - 3 + TRACK_SEGMENTS) % TRACK_SEGMENTS]
-		var f_next: Vector3 = raw_fwd[(i + 3) % TRACK_SEGMENTS]
-		var turn_vec: Vector3 = f_prev.cross(f_next)
-		# Negative sign: right turn (turn_vec.y < 0) -> positive roll tilts inward
-		raw_bank.append(clampf(-turn_vec.y * 0.90, -0.14, 0.14))
-
-	# Smooth banking transitions across neighboring segments
-	var banks: Array[float] = []
-	banks.assign(raw_bank)
-	for _pass in 3:
-		var next_banks: Array[float] = []
-		next_banks.resize(TRACK_SEGMENTS)
-		for i in TRACK_SEGMENTS:
-			next_banks[i] = 0.25 * banks[(i - 1 + TRACK_SEGMENTS) % TRACK_SEGMENTS] + 0.50 * banks[i] + 0.25 * banks[(i + 1) % TRACK_SEGMENTS]
-		banks = next_banks
-
-	for i in TRACK_SEGMENTS:
+		var f_prev: Vector3 = raw_fwd[(i - 1 + TRACK_SEGMENTS) % TRACK_SEGMENTS]
 		var f_curr: Vector3 = raw_fwd[i]
+		var f_next: Vector3 = raw_fwd[(i + 1) % TRACK_SEGMENTS]
+		var turn_vec: Vector3 = f_prev.cross(f_next)
+		# Signed curvature sign around UP -> bank inward on turns (clamped ±12°)
+		var bank_angle: float = clampf(turn_vec.y * 1.45, -0.21, 0.21)
 		var right_flat: Vector3 = f_curr.cross(Vector3.UP).normalized()
-		var up_vec: Vector3 = right_flat.cross(f_curr).normalized().rotated(f_curr, banks[i])
+		var up_vec: Vector3 = right_flat.cross(f_curr).normalized().rotated(f_curr, bank_angle)
 		var right_vec: Vector3 = f_curr.cross(up_vec).normalized()
-		var frame_basis := Basis(right_vec, up_vec, -f_curr)
+		# Basis: X=right, Y=up, Z=-forward (Godot forward is -Z)
+		var basis := Basis(right_vec, up_vec, -f_curr)
 		_sample_pos.append(raw_pos[i])
-		_sample_frames.append(Transform3D(frame_basis, raw_pos[i]))
+		_sample_frames.append(Transform3D(basis, raw_pos[i]))
 
 
 func _build_road_and_walls() -> void:
@@ -485,7 +412,7 @@ func _build_road_and_walls() -> void:
 	st_walls.begin(Mesh.PRIMITIVE_TRIANGLES)
 
 	var hw: float = ROAD_HALF_WIDTH
-	var curb_out: float = hw + 0.65
+	var curb_out: float = hw + 1.05
 	var wall_top: float = WALL_HEIGHT
 	var wall_back: float = curb_out + 0.55
 
@@ -531,24 +458,10 @@ func _build_road_and_walls() -> void:
 		_add_quad_cw(st_walls, r_top0, r_top1, r_out1, r_out0, Vector2(0.0, v0), Vector2(0.0, v1), Vector2(1.0, v1), Vector2(1.0, v0), (r0 + r1).normalized())
 
 	var road_mesh: ArrayMesh = st_road.commit()
-	if road_mesh == null or road_mesh.get_surface_count() == 0:
-		push_error("Road mesh generation produced no surfaces.")
-		return
-
-	var road_mat: Material
-	if _road_shader != null:
-		var smat := ShaderMaterial.new()
-		smat.shader = _road_shader
-		if _detail_tex != null:
-			smat.set_shader_parameter(&"detail_tex", _detail_tex)
-		if _normal_tex != null:
-			smat.set_shader_parameter(&"normal_tex", _normal_tex)
-		road_mat = smat
-	else:
-		var fallback := StandardMaterial3D.new()
-		fallback.albedo_color = Color("3B2E2A")
-		fallback.roughness = 0.85
-		road_mat = fallback
+	var road_mat := ShaderMaterial.new()
+	road_mat.shader = ROAD_SHADER
+	road_mat.set_shader_parameter("detail_tex", _detail_tex)
+	road_mat.set_shader_parameter("normal_tex", _normal_tex)
 
 	var road_mi := MeshInstance3D.new()
 	road_mi.mesh = road_mesh
@@ -583,10 +496,8 @@ func _build_road_and_walls() -> void:
 	wall_pm.friction = 0.04
 	wall_pm.bounce = 0.25
 	wall_body.physics_material_override = wall_pm
-	var wall_shape: ConcavePolygonShape3D = wall_mesh.create_trimesh_shape()
-	wall_shape.backface_collision = false
 	var wall_col := CollisionShape3D.new()
-	wall_col.shape = wall_shape
+	wall_col.shape = wall_mesh.create_trimesh_shape()
 	wall_body.add_child(wall_col)
 	add_child(wall_body)
 
@@ -650,35 +561,17 @@ func _build_canyon_terrain() -> void:
 	st2.generate_normals()
 	var terrain_mesh: ArrayMesh = st2.commit()
 
-	var tmat: Material
-	if _canyon_shader != null:
-		var tsmat := ShaderMaterial.new()
-		tsmat.shader = _canyon_shader
-		if _detail_tex != null:
-			tsmat.set_shader_parameter(&"detail_tex", _detail_tex)
-		if _normal_tex != null:
-			tsmat.set_shader_parameter(&"normal_tex", _normal_tex)
-		tsmat.set_shader_parameter(&"uv_scale", 0.024)
-		tsmat.set_shader_parameter(&"strata_freq", 0.55)
-		tmat = tsmat
-	else:
-		var fallback := StandardMaterial3D.new()
-		fallback.albedo_color = Color("9C4E2C")
-		fallback.roughness = 0.92
-		tmat = fallback
+	var tmat := ShaderMaterial.new()
+	tmat.shader = CANYON_SHADER
+	tmat.set_shader_parameter("detail_tex", _detail_tex)
+	tmat.set_shader_parameter("normal_tex", _normal_tex)
+	tmat.set_shader_parameter("uv_scale", 0.024)
+	tmat.set_shader_parameter("strata_freq", 0.55)
 
 	var terrain_mi := MeshInstance3D.new()
 	terrain_mi.mesh = terrain_mesh
 	terrain_mi.material_override = tmat
 	add_child(terrain_mi)
-
-	var terrain_body := StaticBody3D.new()
-	terrain_body.collision_layer = 1
-	terrain_body.collision_mask = 0
-	var terrain_col := CollisionShape3D.new()
-	terrain_col.shape = terrain_mesh.create_trimesh_shape()
-	terrain_body.add_child(terrain_col)
-	add_child(terrain_body)
 
 
 func _build_rock_spires_multimesh() -> void:
@@ -689,23 +582,13 @@ func _build_rock_spires_multimesh() -> void:
 	spire_mesh.radial_segments = 7
 	spire_mesh.rings = 2
 
-	var smat: Material
-	if _canyon_shader != null:
-		var ssmat := ShaderMaterial.new()
-		ssmat.shader = _canyon_shader
-		if _detail_tex != null:
-			ssmat.set_shader_parameter(&"detail_tex", _detail_tex)
-		if _normal_tex != null:
-			ssmat.set_shader_parameter(&"normal_tex", _normal_tex)
-		ssmat.set_shader_parameter(&"uv_scale", 0.04)
-		ssmat.set_shader_parameter(&"sand_light", Color("8B4426"))
-		ssmat.set_shader_parameter(&"sand_dark", Color("451D10"))
-		smat = ssmat
-	else:
-		var fallback := StandardMaterial3D.new()
-		fallback.albedo_color = Color("6B3420")
-		fallback.roughness = 0.9
-		smat = fallback
+	var smat := ShaderMaterial.new()
+	smat.shader = CANYON_SHADER
+	smat.set_shader_parameter("detail_tex", _detail_tex)
+	smat.set_shader_parameter("normal_tex", _normal_tex)
+	smat.set_shader_parameter("uv_scale", 0.04)
+	smat.set_shader_parameter("sand_light", Color("8B4426"))
+	smat.set_shader_parameter("sand_dark", Color("451D10"))
 
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 7711
@@ -803,24 +686,16 @@ func _build_banners() -> void:
 		flag_mesh.subdivide_width = 10
 		flag_mesh.subdivide_depth = 2
 		flag_mesh.orientation = PlaneMesh.FACE_Z
-
-		var flag_mat: Material
-		if _banner_shader != null:
-			var bmat := ShaderMaterial.new()
-			bmat.shader = _banner_shader
-			bmat.set_shader_parameter(&"fabric_color", Color("D93E18") if (k % 2 == 0) else Color("173154"))
-			bmat.set_shader_parameter(&"stripe_color", Color("00E5FF") if (k % 2 == 0) else Color("FFB300"))
-			_banner_mats.append(bmat)
-			flag_mat = bmat
-		else:
-			var fallback := StandardMaterial3D.new()
-			fallback.albedo_color = Color("D93E18") if (k % 2 == 0) else Color("173154")
-			flag_mat = fallback
+		var bmat := ShaderMaterial.new()
+		bmat.shader = BANNER_SHADER
+		bmat.set_shader_parameter("fabric_color", Color("D93E18") if (k % 2 == 0) else Color("173154"))
+		bmat.set_shader_parameter("stripe_color", Color("00E5FF") if (k % 2 == 0) else Color("FFB300"))
+		_banner_mats.append(bmat)
 
 		var flag := MeshInstance3D.new()
 		flag.mesh = flag_mesh
 		flag.position = Vector3(1.12, 4.75, 0.0)
-		flag.material_override = flag_mat
+		flag.material_override = bmat
 		holder.add_child(flag)
 
 
@@ -975,7 +850,7 @@ func _apply_video_settings() -> void:
 	_sun.shadow_blur = 1.75 if is_qual else (1.3 if not is_perf else 1.0)
 	var wind: float = 2.6 if GameSettings.moving_backgrounds else 0.0
 	for bm in _banner_mats:
-		bm.set_shader_parameter(&"wind_speed", wind)
+		bm.set_shader_parameter("wind_speed", wind)
 	if _dust_particles:
 		_dust_particles.emitting = GameSettings.moving_backgrounds
 
@@ -999,35 +874,17 @@ func _ensure_textures() -> void:
 
 
 func _spawn_car_and_camera() -> void:
-	if _car_scene != null:
-		var inst: Node = _car_scene.instantiate()
-		if inst is RigidBody3D:
-			_car = inst as RigidBody3D
-			add_child(_car)
-			if _car.has_signal(&"boost_pad_hit"):
-				_car.connect(&"boost_pad_hit", _on_boost_pad_hit)
-			else:
-				push_error("arcane_car.tscn root script is missing signal 'boost_pad_hit'")
-		else:
-			if inst != null:
-				push_error("arcane_car.tscn root must be RigidBody3D (got %s)" % inst.get_class())
-				inst.queue_free()
-			else:
-				push_error("arcane_car.tscn failed to instantiate: %s" % CAR_SCENE_PATH)
-	else:
-		push_error("Car scene unavailable; camera spawned without vehicle.")
+	_car = CAR_SCENE.instantiate() as RigidBody3D
+	add_child(_car)
+	_car.boost_pad_hit.connect(func():
+		_hud.show_banner("BOOST PAD!", ArcaneTheme.CYAN_MANA, 0.65)
+		_play_chime(980.0, 0.18, 0.25))
 
 	_cam = Camera3D.new()
 	_cam.current = true
 	_cam.far = 900.0
 	_cam.fov = GameSettings.fov
 	add_child(_cam)
-
-
-func _on_boost_pad_hit() -> void:
-	if _hud != null:
-		_hud.show_banner("BOOST PAD!", ArcaneTheme.CYAN_MANA, 0.65)
-	_play_chime(980.0, 0.18, 0.25)
 
 
 func _play_chime(freq: float, dur: float, amp: float) -> void:
@@ -1058,3 +915,30 @@ func _add_local_box(parent: Node3D, sz: Vector3, pos: Vector3, mat: Material) ->
 	mi.material_override = mat
 	parent.add_child(mi)
 	return mi
+
+var _ai_controllers: Array[ArcaneAIController] = []
+
+func _spawn_ai_rivals(start_xf: Transform3D) -> void:
+	var pts := PackedVector3Array()
+	for p in CONTROL_POINTS:
+		pts.append(p)
+	if pts.size() < 2:
+		return
+	var rival_specs := [
+		{"name": "Valkyrie-01", "offset": -3.2, "pace": 0.90, "back": 8.5},
+		{"name": "Kestrel-02", "offset": 3.2, "pace": 0.95, "back": 15.0},
+		{"name": "Solstice-03", "offset": 0.0, "pace": 0.99, "back": 21.5},
+	]
+	for spec in rival_specs:
+		var rival_xf := start_xf
+		var fwd := -start_xf.basis.z.normalized()
+		var right := start_xf.basis.x.normalized()
+		rival_xf.origin = start_xf.origin - fwd * float(spec["back"]) + right * float(spec["offset"])
+		var rival := _spawn_car(rival_xf, false)
+		if rival == null:
+			continue
+		var ctrl := ArcaneAIController.new()
+		ctrl.name = "AI_" + str(spec["name"])
+		rival.add_child(ctrl)
+		ctrl.configure(rival, pts, 1, float(spec["offset"]), float(spec["pace"]), str(spec["name"]))
+		_ai_controllers.append(ctrl)

@@ -44,3 +44,34 @@ static func create_sss_banner_material(tint: Color = Color(1.0, 0.48, 0.14, 1.0)
 	mat.backlight = Color(1.0, 0.65, 0.25, 1.0)
 	mat.roughness = 0.72
 	return mat
+
+static func build_sunspire_oasis_pool(parent: Node3D, pos: Vector3 = Vector3(65.0, -1.2, -45.0), size: Vector2 = Vector2(44.0, 28.0)) -> Node3D:
+	var root := Node3D.new()
+	root.name = "SunspireOasisPool"
+	root.position = pos
+
+	var vp := SubViewport.new()
+	vp.name = "PlanarReflectionViewport"
+	vp.size = Vector2i(640, 360)
+	vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	var refl_cam := Camera3D.new()
+	refl_cam.name = "PlanarReflectionCamera"
+	vp.add_child(refl_cam)
+	root.add_child(vp)
+
+	var plane := PlaneMesh.new()
+	plane.size = size
+	var water_mesh := MeshInstance3D.new()
+	water_mesh.name = "OasisWaterSurface"
+	water_mesh.mesh = plane
+
+	var shader_res: Resource = ResourceLoader.load("res://shaders/oasis_water_caustics.gdshader")
+	if shader_res is Shader:
+		var smat := ShaderMaterial.new()
+		smat.shader = shader_res
+		smat.set_shader_parameter("reflection_tex", vp.get_texture())
+		water_mesh.material_override = smat
+
+	root.add_child(water_mesh)
+	parent.add_child(root)
+	return root

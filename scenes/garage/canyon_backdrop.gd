@@ -94,7 +94,6 @@ var _wheels: Array[Node3D] = []
 var _wing_pivot: Node3D
 var _exhaust_flames: Array[MeshInstance3D] = []
 
-
 var _cam_target_pos := Vector3(-5.8, 2.75, 7.2)
 var _cam_target_look := Vector3(0.4, 0.95, 0.0)
 var _cam_current_look := Vector3(0.4, 0.95, 0.0)
